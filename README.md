@@ -34,10 +34,10 @@ Local replay of the kit's 136-bar dev window through the wire protocol
 end flattening; $10,000 starting capital). The dev window is a broad
 downtrend, so the gate keeps the bot mostly in cash:
 
-- This bot: net PnL -$69.67, 14 trades, max drawdown 1.6%
+- This bot: net PnL -$60.82, 32 trades, max drawdown 2.4%
 - Buy-and-hold baseline: net PnL -$869.35
 - Rolling 72h sub-windows (9 starts, 8 bars apart): average margin over
-  buy-and-hold +$244.65, ahead in 7 of 9, at least 8 trades in each
+  buy-and-hold +$254.62, ahead in 7 of 9, at least 12 trades in each
 - Two identical runs produce byte-identical replies
 
 ---
