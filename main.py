@@ -24,6 +24,9 @@ Strategy (long only, hourly bars, 72h forward window):
   - Guardrail insurance: if by bar 36 too few trades have happened to meet
     the minimum-trades rule, the bot takes small positions in the
     highest-ranked names so the entry is not ranked below the guardrail.
+  - Buys are capped so the estimated constant-product pool impact stays
+    under a fixed budget, using the latest close's pool depth; a shallow
+    pool gets a smaller order instead of paying away the edge in impact.
 """
 
 import json
@@ -44,6 +47,7 @@ STOP_FRACTION = 0.06
 GUARD_BAR = 36
 GUARD_MIN_TRADES = 8
 GUARD_SIZE_FRACTION = 0.06
+MAX_IMPACT_FRACTION = 0.0015
 ENTRY_SLIPPAGE_BPS = 100
 EXIT_SLIPPAGE_BPS = 300
 
@@ -172,11 +176,20 @@ class Bot:
             ):
                 target.append(symbol)
 
-        # Minimum-trades guardrail insurance late in the window.
-        guard = False
-        if t >= GUARD_BAR and self.trades_sent < GUARD_MIN_TRADES and not target:
-            target = ranked[:TOP_K]
-            guard = True
+        # Minimum-trades guardrail insurance late in the window: projected
+        # trades count what was sent plus the end-of-window flattening of
+        # whatever will still be held; top it up with small positions in
+        # the highest-ranked names not already targeted.
+        guard_names = []
+        if t >= GUARD_BAR:
+            held_after = sum(1 for s in self.positions if s in target and s not in sold)
+            projected = self.trades_sent + held_after
+            for symbol in ranked:
+                if projected >= GUARD_MIN_TRADES + 2:
+                    break
+                if symbol not in target and symbol not in self.positions:
+                    guard_names.append(symbol)
+                    projected += 2  # the buy and its eventual flattening sell
 
         for symbol in sorted(self.positions):
             if symbol not in target and symbol not in sold:
@@ -185,24 +198,38 @@ class Bot:
 
         caps = self.hello["caps"]
         min_notional = int(self.hello["fees"]["min_notional_quote_units"])
-        if guard:
-            per_name = int(self.equity * GUARD_SIZE_FRACTION)
-        else:
-            per_name = min(self.equity // TOP_K, caps["max_weight_bps"] * self.equity // 10000)
+        per_name = min(self.equity // TOP_K, caps["max_weight_bps"] * self.equity // 10000)
+        guard_size = int(self.equity * GUARD_SIZE_FRACTION)
         cash = self.cash  # sells in this reply do not fund its buys
         max_orders = caps["max_orders_per_bar"]
-        for symbol in target:
+        buys = [(s, per_name) for s in target] + [(s, guard_size) for s in guard_names]
+        for symbol, size in buys:
             if len(orders) >= max_orders:
                 break
             if symbol in self.positions and symbol not in sold:
                 continue
-            if symbol not in self.latest:
+            bar = self.latest.get(symbol)
+            if bar is None:
                 continue
-            amount = min(per_name, cash)
+            amount = min(size, cash, self.impact_cap(bar))
             if amount >= max(min_notional, 1):
                 orders.append(self._order("buy", symbol, amount))
                 cash -= amount
         return orders[:max_orders]
+
+    def impact_cap(self, bar):
+        """Largest buy (quote units) whose estimated pool impact fits the budget.
+
+        Impact fraction is amount x sum(1/depth) over the price path's hops,
+        with amount in quote units and depths in raw USDC units per hop, so
+        the cap is the budget divided by that sum. A missing or degenerate
+        depth leaves the size uncapped rather than blocking the trade.
+        """
+        depths = [int(d) for d in bar.get("c_depth", []) if int(d) > 0]
+        if not depths:
+            return self.equity
+        inv = sum(1.0 / d for d in depths)
+        return int(MAX_IMPACT_FRACTION / inv)
 
 
 def main():
